@@ -69,6 +69,7 @@ if (!$user) {
 }
 
 $username = $user['username'];
+
 /* =========================
    VISIT LOG
 ========================= */
@@ -94,9 +95,45 @@ $stmt->execute([$userId]);
 $settings = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
 
 /* =========================
+   TOTAL FOLLOWERS (NEW)
+========================= */
+$showTotalFollowers = !isset($settings['show_total_followers']) || (int)$settings['show_total_followers'] === 1;
+
+$totalFollowers = 0;
+try {
+    $stmt = $pdo->prepare("
+        SELECT SUM(follower_count)
+        FROM user_socials
+        WHERE user_id = ?
+          AND us.is_active = 1
+          AND follower_count IS NOT NULL
+    ");
+} catch (Throwable $e) {
+    // Bu blok yanlış yazılmış olabilir; aşağıda doğru sorgu var
+}
+
+try {
+    $stmt = $pdo->prepare("
+        SELECT SUM(follower_count)
+        FROM user_socials
+        WHERE user_id = ?
+          AND is_active = 1
+          AND follower_count IS NOT NULL
+    ");
+    $stmt->execute([$userId]);
+    $totalFollowers = (int)$stmt->fetchColumn();
+} catch (Throwable $e) {
+    $totalFollowers = 0;
+}
+
+function formatFollowers(int $n): string {
+    if ($n >= 1000000) return round($n / 1000000, 1) . 'M';
+    if ($n >= 1000)    return round($n / 1000, 1) . 'K';
+    return (string)$n;
+}
+
+/* =========================
    THEME (tema modu)
-   - settings içinden ve varsa tema tablosundan okur
-   - auto/light/dark destekler
 ========================= */
 $themeRow = [];
 try {
@@ -107,12 +144,6 @@ try {
     $themeRow = [];
 }
 
-/*
-  Öncelik sırası:
-  1) tema tablosu
-  2) settings tablosu
-  3) varsayılan: auto
-*/
 $themeMode = $themeRow['theme_mode']
     ?? $themeRow['mode']
     ?? $settings['theme_mode']
@@ -169,7 +200,8 @@ $stmt = $pdo->prepare("
         sp.icon,
         sp.base_url,
         us.value,
-        us.wa_text
+        us.wa_text,
+        us.follower_count
     FROM user_socials us
     JOIN social_platforms sp ON sp.id = us.platform_id
     WHERE us.user_id = ?
@@ -178,6 +210,19 @@ $stmt = $pdo->prepare("
 ");
 $stmt->execute([$userId]);
 $socials = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+/* =========================
+   TOTAL REACH
+========================= */
+$stmt = $pdo->prepare("
+    SELECT SUM(follower_count)
+    FROM user_socials
+    WHERE user_id = ?
+      AND is_active = 1
+      AND follower_count IS NOT NULL
+");
+$stmt->execute([$userId]);
+$totalReach = (int)($stmt->fetchColumn() ?? 0);
 
 /* =========================
    PROFILE DATA
@@ -198,6 +243,9 @@ $profileData = json_encode([
     'shop'           => $shopItems,
     'socials'        => $socials,
     'shareUrl'       => 'https://linkio.tr/' . $slug,
+
+    // ✅ TOTAL REACH (SADE INT)
+    'totalReach'     => $totalReach,
 
     /* theme data */
     'themeMode'      => $themeMode,
@@ -336,6 +384,14 @@ $profileData = json_encode([
   font-weight:700;
 }
 
+/* TOTAL FOLLOWERS STYLE */
+.total-followers{
+  margin-top:6px;
+  font-size:14px;
+  font-weight:700;
+  opacity:.85;
+}
+
 /* THEME: mevcut tasarımı bozmadan sadece tema değişince okunabilirliği koru */
 :root[data-theme="dark"] .li-shop-card{ background:#0b1220; }
 :root[data-theme="dark"] .li-shop-inner{ background:#0f172a; }
@@ -347,9 +403,6 @@ $profileData = json_encode([
 
 <body>
 
-<!-- =========================
-     CUSTOM CURSOR
-========================= -->
 <div id="cursor-dot"></div>
 <div id="cursor-outline"></div>
 
@@ -358,8 +411,8 @@ $profileData = json_encode([
 <header class="profile-header">
     <img class="profile-picture" src="<?= htmlspecialchars($profileImage) ?>">
     <h1 id="typing-name">
-    <span id="typing-text"></span><span id="typing-cursor">|</span>
-</h1>
+        <span id="typing-text"></span><span id="typing-cursor">|</span>
+    </h1>
     <p id="profile-title"></p>
 
     <div class="profile-tabs">
@@ -368,6 +421,12 @@ $profileData = json_encode([
             <button data-tab="shop">Shop</button>
         <?php endif; ?>
     </div>
+
+    <?php if ($showTotalFollowers && !empty($totalFollowers) && $totalFollowers > 0): ?>
+        <div class="total-followers">
+            ⭐ <?= formatFollowers($totalFollowers) ?> Total Reach
+        </div>
+    <?php endif; ?>
 
     <div class="action-buttons">
         <button id="share-button" type="button">
@@ -449,13 +508,11 @@ const profileData = <?= $profileData ?>;
   tabs.forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));
 })();
 
-/* CANLI SHOP AÇ / KAPAT */
 if('BroadcastChannel'in window){
   const bc=new BroadcastChannel('linkio_shop_toggle');
   bc.onmessage=()=>location.reload();
 }
 
-/* THEME: tema modu dinamik değişirse (panel/başka sekme) senkronla */
 (function(){
   try{
     if(!('BroadcastChannel' in window)) return;
@@ -477,6 +534,4 @@ if('BroadcastChannel'in window){
 </script>
 
 </body>
-</html>
-
 </html>
